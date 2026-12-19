@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parcel Scanner</title>
+<style>
+body{margin:0;font-family:sans-serif;background:#111;color:#fff;text-align:center}
+#top{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#1c1c1c}
+#conn{font-weight:bold;color:#ff5252}
+#conn.on{color:#4caf50}
+#cam{position:relative;background:#000}
+video{width:100%;display:block;max-height:45vh;object-fit:cover}
+#box{position:absolute;left:5%;right:5%;top:35%;height:30%;border:3px solid #00e676;border-radius:8px;pointer-events:none}
+#btn{width:90%;margin:14px 0;padding:22px;font-size:24px;font-weight:bold;border:0;border-radius:14px;background:#00c853;color:#fff}
+#btn.stop{background:#d50000}
+#result{font-size:28px;font-weight:bold;min-height:40px;padding:6px 10px;word-break:break-all}
+#msg{color:#aaa;min-height:24px}
+details{margin:14px;text-align:left;background:#1c1c1c;padding:10px;border-radius:8px}
+input{width:100%;box-sizing:border-box;padding:10px;margin:6px 0;font-size:16px}
+button.s{padding:10px 18px;font-size:16px}
+canvas{display:none}
+</style>
+</head>
+<body>
+<div id="top"><span>📦 Parcel Scanner</span><span id="conn">● Disconnected</span></div>
+<div id="cam"><video id="video" playsinline muted></video><div id="box"></div></div>
+<button id="btn">📷 Camera Scan</button>
+<div id="result">—</div>
+<div id="msg">সবুজ বক্সের ভেতরে লেখা ধরুন</div>
+<details>
+<summary>⚙️ সেটিংস</summary>
+<input id="url" placeholder="Apps Script Web app URL">
+<input id="key" placeholder="গোপন পাসওয়ার্ড">
+<button class="s" id="save">Save</button>
+</details>
+<canvas id="canvas"></canvas>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let worker = null, stream = null, scanning = false;
+let lastSeen = '', lastSent = '', emptyCount = 0;
+
+$('url').value = localStorage.getItem('url') || '';
+$('key').value = localStorage.getItem('key') || '';
+
+function setConn(ok){
+  $('conn').textContent = ok ? '● Connected' : '● Disconnected';
+  $('conn').className = ok ? 'on' : '';
+}
+function cfg(){ return { url: localStorage.getItem('url'), key: localStorage.getItem('key') }; }
+
+async function checkConn(){
+  const {url, key} = cfg();
+  if(!url || !key){ setConn(false); return; }
+  try{
+    const r = await fetch(url + '?key=' + encodeURIComponent(key));
+    const j = await r.json();
+    setConn(j.ok === true);
+  }catch(e){ setConn(false); }
+}
+
+async function sendText(text){
+  const {url, key} = cfg();
+  try{
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'text/plain;charset=utf-8'},
+      body: JSON.stringify({key, text})
+    });
+    const j = await r.json();
+    if(j.ok){
+      $('msg').textContent = '✅ পাঠানো হয়েছে: ' + text;
+      if(navigator.vibrate) navigator.vibrate(120);
+      setConn(true);
+    } else {
+      $('msg').textContent = '❌ ব্যর্থ: ' + (j.error || '');
+      lastSent = '';
+    }
+  }catch(e){
+    $('msg').textContent = '❌ পাঠানো যায়নি (ইন্টারনেট/URL দেখুন)';
+    setConn(false);
+    lastSent = '';
+  }
+}
+
+function handle(data){
+  const text = data.text.replace(/\s+/g, ' ').trim();
+  if(text.length < 3 || data.confidence < 60){
+    if(++emptyCount >= 4){ lastSeen = ''; lastSent = ''; }
+    return;
+  }
+  emptyCount = 0;
+  $('result').textContent = text;
+  if(text === lastSeen && text !== lastSent){
+    lastSent = text;
+    sendText(text);
+  }
+  lastSeen = text;
+}
+
+async function loop(){
+  const v = $('video'), c = $('canvas');
+  while(scanning){
+    if(v.videoWidth){
+      const sw = v.videoWidth, sh = v.videoHeight;
+      const ch = Math.round(sh * 0.3), cy = Math.round(sh * 0.35);
+      c.width = sw; c.height = ch;
+      const ctx = c.getContext('2d');
+      ctx.filter = 'grayscale(1) contrast(1.4)';
+      ctx.drawImage(v, 0, cy, sw, ch, 0, 0, sw, ch);
+      try{
+        const res = await worker.recognize(c);
+        handle(res.data);
+      }catch(e){}
+    }
+    await new Promise(r => setTimeout(r, 200));
+  }
+}
+
+async function start(){
+  const {url, key} = cfg();
+  if(!url || !key){ $('msg').textContent = 'আগে ⚙️ সেটিংস-এ URL ও পাসওয়ার্ড দিন'; return; }
+  $('msg').textContent = 'ক্যামেরা চালু হচ্ছে...';
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}},
+      audio: false
+    });
+    $('video').srcObject = stream;
+    await $('video').play();
+    if(!worker){
+      $('msg').textContent = 'OCR লোড হচ্ছে (প্রথমবার একটু সময় লাগবে)...';
+      worker = await Tesseract.createWorker('eng');
+    }
+    scanning = true;
+    $('btn').textContent = '⏹ Stop';
+    $('btn').className = 'stop';
+    $('msg').textContent = 'স্ক্যান চলছে...';
+    loop();
+  }catch(e){
+    $('msg').textContent = '❌ ক্যামেরা চালু হয়নি: ' + e.message;
+  }
+}
+
+function stop(){
+  scanning = false;
+  if(stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
+  $('video').srcObject = null;
+  $('btn').textContent = '📷 Camera Scan';
+  $('btn').className = '';
+  $('msg').textContent = 'বন্ধ আছে';
+}
+
+$('btn').onclick = () => scanning ? stop() : start();
+$('save').onclick = () => {
+  localStorage.setItem('url', $('url').value.trim());
+  localStorage.setItem('key', $('key').value.trim());
+  $('msg').textContent = 'সেভ হয়েছে';
+  checkConn();
+};
+checkConn();
+setInterval(checkConn, 8000);
+</script>
+</body>
+</html>
