@@ -27,7 +27,7 @@ canvas{display:none}
 <div id="cam"><video id="video" playsinline muted></video><div id="box"></div></div>
 <button id="btn">📷 Camera Scan</button>
 <div id="result">—</div>
-<div id="msg">সবুজ বক্সের ভেতরে লেখা ধরুন</div>
+<div id="msg">সবুজ বক্সের ভেতরে সংখ্যা ধরুন</div>
 <details>
 <summary>⚙️ সেটিংস</summary>
 <input id="url" placeholder="Apps Script Web app URL">
@@ -86,8 +86,8 @@ async function sendText(text){
 }
 
 function handle(data){
-  const text = data.text.replace(/\s+/g, ' ').trim();
-  if(text.length < 3 || data.confidence < 60){
+  const text = data.text.replace(/\D/g, '');
+  if(text.length < 4 || data.confidence < 50){
     if(++emptyCount >= 4){ lastSeen = ''; lastSent = ''; }
     return;
   }
@@ -108,7 +108,7 @@ async function loop(){
       const ch = Math.round(sh * 0.3), cy = Math.round(sh * 0.35);
       c.width = sw; c.height = ch;
       const ctx = c.getContext('2d');
-      ctx.filter = 'grayscale(1) contrast(1.4)';
+      ctx.filter = 'grayscale(1) contrast(2)';
       ctx.drawImage(v, 0, cy, sw, ch, 0, 0, sw, ch);
       try{
         const res = await worker.recognize(c);
@@ -133,6 +133,10 @@ async function start(){
     if(!worker){
       $('msg').textContent = 'OCR লোড হচ্ছে (প্রথমবার একটু সময় লাগবে)...';
       worker = await Tesseract.createWorker('eng');
+      await worker.setParameters({
+        tessedit_char_whitelist: '0123456789',
+        tessedit_pageseg_mode: '7'
+      });
     }
     scanning = true;
     $('btn').textContent = '⏹ Stop';
