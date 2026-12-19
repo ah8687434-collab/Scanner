@@ -11,11 +11,12 @@ body{margin:0;font-family:sans-serif;background:#111;color:#fff;text-align:cente
 #conn.on{color:#4caf50}
 #cam{position:relative;background:#000}
 video{width:100%;display:block;max-height:45vh;object-fit:cover}
-#box{position:absolute;left:8%;right:8%;top:42%;height:16%;border:3px solid #00e676;border-radius:8px;pointer-events:none}
+#box{position:absolute;left:4%;right:4%;top:36%;height:28%;border:3px solid #00e676;border-radius:8px;pointer-events:none}
 #btn{width:90%;margin:14px 0;padding:22px;font-size:24px;font-weight:bold;border:0;border-radius:14px;background:#00c853;color:#fff}
 #btn.stop{background:#d50000}
 #result{font-size:32px;font-weight:bold;min-height:44px;padding:6px 10px;word-break:break-all}
 #msg{color:#aaa;min-height:24px}
+#raw{color:#666;font-size:12px;min-height:16px;padding:0 10px;word-break:break-all}
 details{margin:14px;text-align:left;background:#1c1c1c;padding:10px;border-radius:8px}
 input{width:100%;box-sizing:border-box;padding:10px;margin:6px 0;font-size:16px}
 button.s{padding:10px 18px;font-size:16px}
@@ -27,7 +28,8 @@ canvas{display:none}
 <div id="cam"><video id="video" playsinline muted></video><div id="box"></div></div>
 <button id="btn">📷 Camera Scan</button>
 <div id="result">—</div>
-<div id="msg">Courier ID লাইনটা সবুজ বক্সে ধরুন</div>
+<div id="msg">ID লাইনটা সবুজ বক্সে ধরুন</div>
+<div id="raw"></div>
 <details>
 <summary>⚙️ সেটিংস</summary>
 <input id="url" placeholder="Apps Script Web app URL">
@@ -39,9 +41,10 @@ canvas{display:none}
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const ID_LEN = 9;          // Courier ID কত অঙ্কের
+const ID_LEN = 9;      // Courier/Steadfast ID কত অঙ্কের
+const NEED_MATCH = 2;  // একই ID পরপর কতবার মিললে পাঠাবে
 let worker = null, stream = null, scanning = false;
-let lastSent = '', lastSentTime = 0;
+let lastSent = '', lastSentTime = 0, cand = '', candCount = 0;
 
 $('url').value = localStorage.getItem('url') || '';
 $('key').value = localStorage.getItem('key') || '';
@@ -85,15 +88,31 @@ async function sendText(text){
   }
 }
 
+// শুধু "ID" শব্দের পরের ঠিক ID_LEN অঙ্কের সংখ্যা নেবে
+function extractId(raw){
+  const lines = raw.split('\n');
+  for(const line of lines){
+    const up = line.toUpperCase().replace(/\s+/g, ' ');
+    if(!/\bID\b/.test(up)) continue;       // লাইনে "ID" শব্দ থাকতেই হবে
+    if(/ORDER|PHONE|CONTACT|MOBILE/.test(up)) continue;
+    const after = up.split(/\bID\b/)[1] || '';
+    // অক্ষর ভুল পড়া ঠিক করা: O->0, I/l->1, S->5, B->8
+    const fixed = after.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1').replace(/S/g,'5').replace(/B/g,'8');
+    const m = fixed.replace(/[^0-9]/g,'');
+    if(m.length === ID_LEN) return m;
+  }
+  return '';
+}
+
 function handle(data){
-  // শুধু ঠিক ID_LEN অঙ্কের সংখ্যা খুঁজবে (ফোন নম্বর, টাকা বাদ)
-  const parts = data.text.replace(/[^0-9\n ]/g, '').split(/[\n ]+/);
-  const id = parts.find(p => p.length === ID_LEN);
-  if(!id) return;
+  const id = extractId(data.text);
+  $('raw').textContent = data.text.replace(/\s+/g,' ').slice(0,80);
+  if(!id){ cand = ''; candCount = 0; return; }
   $('result').textContent = id;
+  if(id === cand) candCount++; else { cand = id; candCount = 1; }
+  if(candCount < NEED_MATCH) return;
   const now = Date.now();
-  // একই ID আবার পাঠাবে না (৫ সেকেন্ডের মধ্যে)
-  if(id === lastSent && now - lastSentTime < 5000) { lastSentTime = now; return; }
+  if(id === lastSent && now - lastSentTime < 5000){ lastSentTime = now; return; }
   lastSent = id; lastSentTime = now;
   if(navigator.vibrate) navigator.vibrate(80);
   sendText(id);
@@ -104,12 +123,12 @@ async function loop(){
   while(scanning){
     if(v.videoWidth){
       const sw = v.videoWidth, sh = v.videoHeight;
-      const cx = Math.round(sw * 0.08), cw = Math.round(sw * 0.84);
-      const cy = Math.round(sh * 0.40), ch = Math.round(sh * 0.20);
-      const scale = Math.min(1, 640 / cw);
+      const cx = Math.round(sw * 0.04), cw = Math.round(sw * 0.92);
+      const cy = Math.round(sh * 0.34), ch = Math.round(sh * 0.32);
+      const scale = Math.min(1, 800 / cw);
       c.width = Math.round(cw * scale); c.height = Math.round(ch * scale);
       const ctx = c.getContext('2d');
-      ctx.filter = 'grayscale(1) contrast(1.8)';
+      ctx.filter = 'grayscale(1) contrast(1.6)';
       ctx.drawImage(v, cx, cy, cw, ch, 0, 0, c.width, c.height);
       try{
         const res = await worker.recognize(c);
@@ -135,8 +154,8 @@ async function start(){
       $('msg').textContent = 'OCR লোড হচ্ছে (প্রথমবার একটু সময় লাগবে)...';
       worker = await Tesseract.createWorker('eng');
       await worker.setParameters({
-        tessedit_char_whitelist: '0123456789',
-        tessedit_pageseg_mode: '7'
+        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789# :',
+        tessedit_pageseg_mode: '6'
       });
     }
     scanning = true;
