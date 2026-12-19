@@ -11,10 +11,10 @@ body{margin:0;font-family:sans-serif;background:#111;color:#fff;text-align:cente
 #conn.on{color:#4caf50}
 #cam{position:relative;background:#000}
 video{width:100%;display:block;max-height:45vh;object-fit:cover}
-#box{position:absolute;left:5%;right:5%;top:35%;height:30%;border:3px solid #00e676;border-radius:8px;pointer-events:none}
+#box{position:absolute;left:8%;right:8%;top:42%;height:16%;border:3px solid #00e676;border-radius:8px;pointer-events:none}
 #btn{width:90%;margin:14px 0;padding:22px;font-size:24px;font-weight:bold;border:0;border-radius:14px;background:#00c853;color:#fff}
 #btn.stop{background:#d50000}
-#result{font-size:28px;font-weight:bold;min-height:40px;padding:6px 10px;word-break:break-all}
+#result{font-size:32px;font-weight:bold;min-height:44px;padding:6px 10px;word-break:break-all}
 #msg{color:#aaa;min-height:24px}
 details{margin:14px;text-align:left;background:#1c1c1c;padding:10px;border-radius:8px}
 input{width:100%;box-sizing:border-box;padding:10px;margin:6px 0;font-size:16px}
@@ -27,7 +27,7 @@ canvas{display:none}
 <div id="cam"><video id="video" playsinline muted></video><div id="box"></div></div>
 <button id="btn">📷 Camera Scan</button>
 <div id="result">—</div>
-<div id="msg">সবুজ বক্সের ভেতরে সংখ্যা ধরুন</div>
+<div id="msg">Courier ID লাইনটা সবুজ বক্সে ধরুন</div>
 <details>
 <summary>⚙️ সেটিংস</summary>
 <input id="url" placeholder="Apps Script Web app URL">
@@ -39,8 +39,9 @@ canvas{display:none}
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+const ID_LEN = 9;          // Courier ID কত অঙ্কের
 let worker = null, stream = null, scanning = false;
-let lastSeen = '', lastSent = '', emptyCount = 0;
+let lastSent = '', lastSentTime = 0;
 
 $('url').value = localStorage.getItem('url') || '';
 $('key').value = localStorage.getItem('key') || '';
@@ -72,7 +73,6 @@ async function sendText(text){
     const j = await r.json();
     if(j.ok){
       $('msg').textContent = '✅ পাঠানো হয়েছে: ' + text;
-      if(navigator.vibrate) navigator.vibrate(120);
       setConn(true);
     } else {
       $('msg').textContent = '❌ ব্যর্থ: ' + (j.error || '');
@@ -86,18 +86,17 @@ async function sendText(text){
 }
 
 function handle(data){
-  const text = data.text.replace(/\D/g, '');
-  if(text.length < 4 || data.confidence < 50){
-    if(++emptyCount >= 4){ lastSeen = ''; lastSent = ''; }
-    return;
-  }
-  emptyCount = 0;
-  $('result').textContent = text;
-  if(text === lastSeen && text !== lastSent){
-    lastSent = text;
-    sendText(text);
-  }
-  lastSeen = text;
+  // শুধু ঠিক ID_LEN অঙ্কের সংখ্যা খুঁজবে (ফোন নম্বর, টাকা বাদ)
+  const parts = data.text.replace(/[^0-9\n ]/g, '').split(/[\n ]+/);
+  const id = parts.find(p => p.length === ID_LEN);
+  if(!id) return;
+  $('result').textContent = id;
+  const now = Date.now();
+  // একই ID আবার পাঠাবে না (৫ সেকেন্ডের মধ্যে)
+  if(id === lastSent && now - lastSentTime < 5000) { lastSentTime = now; return; }
+  lastSent = id; lastSentTime = now;
+  if(navigator.vibrate) navigator.vibrate(80);
+  sendText(id);
 }
 
 async function loop(){
@@ -105,17 +104,19 @@ async function loop(){
   while(scanning){
     if(v.videoWidth){
       const sw = v.videoWidth, sh = v.videoHeight;
-      const ch = Math.round(sh * 0.3), cy = Math.round(sh * 0.35);
-      c.width = sw; c.height = ch;
+      const cx = Math.round(sw * 0.08), cw = Math.round(sw * 0.84);
+      const cy = Math.round(sh * 0.40), ch = Math.round(sh * 0.20);
+      const scale = Math.min(1, 640 / cw);
+      c.width = Math.round(cw * scale); c.height = Math.round(ch * scale);
       const ctx = c.getContext('2d');
-      ctx.filter = 'grayscale(1) contrast(2)';
-      ctx.drawImage(v, 0, cy, sw, ch, 0, 0, sw, ch);
+      ctx.filter = 'grayscale(1) contrast(1.8)';
+      ctx.drawImage(v, cx, cy, cw, ch, 0, 0, c.width, c.height);
       try{
         const res = await worker.recognize(c);
         handle(res.data);
       }catch(e){}
     }
-    await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 30));
   }
 }
 
